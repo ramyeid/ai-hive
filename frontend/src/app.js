@@ -2728,15 +2728,17 @@ async function CodeReview(r) {
     <section class="section">
       <div class="review-bar"><nav class="tabs" aria-label="What to compare">${tabs}</nav>
         ${!earlier && (d.commits || []).length > 1 ? `<select id="review-commit" class="commit-pick" aria-label="Review one commit">
-          <option value="">All ${d.commits.length} commits</option>${d.commits.map((c, i) => `<option value="${esc(c.short)}" ${d.mode === "commit" && c.sha.startsWith(sha) ? "selected" : ""}>${i + 1}. ${esc(c.short)} ${esc(c.subject.slice(0, 70))}</option>`).join("")}</select>` : ""}
-        ${!earlier && d.head && editorOn() ? `<button class="btn small open-editor" data-action="open-folder" title="Open the branch in ${editorName()} (or hold .)">Open in editor <kbd>.</kbd></button>` : ""}
-        ${d.files.length && !earlier ? `<button class="btn small tree-toggle" data-action="review-tree" aria-pressed="${treeOn}" title="Show or hide the file tree">Files</button>
-          <button class="btn small" data-action="review-fold-all" title="Fold or unfold every file">${FOLD_ICON(false)}<span>Collapse all</span></button>` : ""}
-        ${earlier || !d.head ? "" : `<button class="btn small" data-action="review-ws" aria-pressed="${ws}" title="Hide changes that are only spaces or indentation">Hide whitespace</button>`}
-        ${earlier ? "" : `<div class="segmented" role="group" aria-label="Layout">${[["unified", "Unified"], ["split", "Side by side"]].map(([v, label]) =>
-          `<button class="btn small" data-action="review-layout" data-layout="${v}" aria-pressed="${v === layout}">${label}</button>`).join("")}</div>`}</div>
-      ${earlier ? `<p class="muted">Every review you've submitted on this branch, newest first, with ${esc(dev || "the dev")}'s replies. Your comments also show on their lines in the other tabs.</p>${rounds}` : `<p class="muted">Showing ${esc(d.describes.replace(/`/g, ""))}${d.files.length ? `: ${plural(d.files.length, "file")}, <span class="plus">+${adds}</span> <span class="minus">−${dels}</span>` : ""}. Hover a line and press <b>+</b> to comment on it; shift-click another line's <b>+</b> to comment on all the lines between.${ws ? " Whitespace changes are hidden." : ""}</p>
-
+          <option value="">All ${d.commits.length} commits</option>${d.commits.map((c, i) => `<option value="${esc(c.short)}" ${d.mode === "commit" && c.sha.startsWith(sha) ? "selected" : ""}>${i + 1}. ${esc(c.short)} ${esc(c.subject.slice(0, 70))}</option>`).join("")}</select>` : ""}</div>
+      ${earlier ? `<p class="muted">Every review you've submitted on this branch, newest first, with ${esc(dev || "the dev")}'s replies. Your comments also show on their lines in the other tabs.</p>${rounds}` : `
+      <div class="review-tools-row"><p class="muted">Showing ${esc(d.describes.replace(/`/g, ""))}${d.files.length ? `: ${plural(d.files.length, "file")}, <span class="plus">+${adds}</span> <span class="minus">−${dels}</span>` : ""}${ws ? ", whitespace changes hidden" : ""}. Hover a line and press <b>+</b> to comment; shift-click another <b>+</b> for the lines between.</p>
+        <div class="review-tools" role="toolbar" aria-label="How to show the diff">
+          ${d.files.length ? `<button class="btn small tree-toggle" data-action="review-tree" aria-pressed="${treeOn}" title="Show or hide the file tree">Files</button>
+            <button class="btn small fold-all" data-action="review-fold-all" title="Fold or unfold every file">Collapse all</button>` : ""}
+          ${d.head ? `<button class="btn small" data-action="review-ws" aria-pressed="${ws}" title="Hide changes that are only spaces or indentation">Hide whitespace</button>` : ""}
+          <div class="segmented" role="group" aria-label="Layout">${[["unified", "Unified"], ["split", "Side by side"]].map(([v, label]) =>
+            `<button class="btn small" data-action="review-layout" data-layout="${v}" aria-pressed="${v === layout}">${label}</button>`).join("")}</div>
+          ${d.head && editorOn() ? `<button class="btn small open-editor" data-action="open-folder" title="Open the branch in ${editorName()} (or hold .)">Open in editor <kbd>.</kbd></button>` : ""}
+        </div></div>
       ${files ? `<div class="review-body ${treeOn ? "with-tree" : "tree-folded"} ${hideViewed() ? "hide-viewed" : ""} ${d.mode === "commit" ? "commit-view" : ""}">${fileTree(d.files, drafts)}${treeStrip}<div class="review-diffs">${files}</div></div>`
         : `<div class="empty">${d.head ? esc(d.empty_reason || "No changes in this view.") : esc(d.describes)}</div>`}`}
     </section>
@@ -3245,7 +3247,7 @@ const reviewActions = {
   "review-fold-all": (el) => {
     const files = [...document.querySelectorAll(".review-file")], open = files.some((f) => f.open);
     files.forEach((f) => { f.open = !open; });
-    el.innerHTML = `${FOLD_ICON(open)}<span>${open ? "Expand all" : "Collapse all"}</span>`;
+    el.textContent = open ? "Expand all" : "Collapse all";
   },
   "cancel-comment": (el) => { el.closest("tr").remove(); document.querySelectorAll("tr.in-range").forEach((r) => r.classList.remove("in-range")); },
   "edit-comment": (el) => {

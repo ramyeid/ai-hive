@@ -1302,3 +1302,14 @@ html.embed .composer { position: static; padding-bottom: 12px; }
 .comment-form textarea { font-family: var(--mono); font-size: 0.82rem; }
 .commit-view .viewed-count, .commit-view .tree-file .seen { display: none; }
 .commit-pick { max-width: 280px; }
+
+/* the code review's controls: the tabs (and the commit picker) on one line, then what's shown and how */
+.review-bar { align-items: flex-end; }
+.review-bar .commit-pick { margin: 0 0 6px auto; }
+.review-tools-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin: -6px 0 14px; }
+.review-tools-row > p { flex: 1 1 320px; margin: 0; }
+.review-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.review-tools > *, .review-tools .segmented { margin: 0 !important; }
+.review-tools .btn { height: 30px; }
+.review-tools .btn[aria-pressed="true"]:not(.segmented .btn) { background: var(--brand-soft); border-color: var(--brand); }
+.review-tools .fold-all { min-width: 96px; justify-content: center; }
