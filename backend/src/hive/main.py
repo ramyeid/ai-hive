@@ -69,15 +69,23 @@ class ProposalDecision(BaseModel):
 class ReviewComment(BaseModel):
     body: str
     file: str = ""
-    line: int | None = None
+    line: int | None = None        # the line commented on; with start_line, the last line of the range
+    start_line: int | None = None  # a comment on several lines: the first
     side: str = "new"
     code: str = ""
+
+
+class ReviewResolve(BaseModel):
+    task: str                      # the task the comment's round is on
+    round: int
+    number: int
+    resolved: bool = True
 
 
 class ReviewSubmit(BaseModel):
     verdict: str            # changes | approve
     comment: str = ""       # a general comment written with the review
-    mode: str = "feature"   # the view the lead reviewed: feature | since
+    mode: str = "feature"   # the view the lead reviewed: feature | since | commit:<sha>
 
 
 class TeamAction(BaseModel):
@@ -609,8 +617,8 @@ def create_app(manager: AgentManager | None = None, slack_bridge: SlackBridge | 
         return lead_review.branches()
 
     @app.get("/api/tasks/{task_id}/review")
-    def review(task_id: str, mode: str = "feature"):
-        return reviewing(lead_review.diff, task_id, mode)
+    def review(task_id: str, mode: str = "feature", ws: bool = False, commit: str = ""):
+        return reviewing(lead_review.diff, task_id, mode, ws, commit)
 
     @app.get("/api/tasks/{task_id}/review/source")
     def review_source(task_id: str, rev: str, path: str):
@@ -618,7 +626,11 @@ def create_app(manager: AgentManager | None = None, slack_bridge: SlackBridge | 
 
     @app.post("/api/tasks/{task_id}/review/comments")
     def review_comment(task_id: str, body: ReviewComment):
-        return reviewing(lead_review.add_comment, task_id, body.body, body.file, body.line, body.side, body.code)
+        return reviewing(lead_review.add_comment, task_id, body.body, body.file, body.line, body.side, body.code, body.start_line)
+
+    @app.post("/api/tasks/{task_id}/review/resolve")
+    def review_resolve(task_id: str, body: ReviewResolve):
+        return reviewing(lead_review.resolve, body.task, body.round, body.number, body.resolved)
 
     @app.put("/api/tasks/{task_id}/review/comments/{cid}")
     def review_comment_edit(task_id: str, cid: str, body: ReviewComment):

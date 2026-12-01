@@ -54,13 +54,19 @@ paste links into a chat and the agents read them:
 
 Open a task and press **Review the code** (also in the Dev's and Reviewer's chats).
 
-- Review the **branch**: the whole branch against its base, or what changed since your last review, in unified or
-  side-by-side view. Follow-up tasks add commits to the same branch, so **Earlier reviews** lists every round on it,
+- Review the **branch**: the whole branch against its base, what changed since your last review, or **one commit** at
+  a time (the commit list next to the tabs), in unified or side-by-side view, with the code in colour. Follow-up tasks add commits to the same branch, so **Earlier reviews** lists every round on it,
   and your comments go to the branch's current task (the one its dev is on).
 - Unchanged lines between changes are folded, like GitHub: **↕** shows a small gap, **↑** and **↓** 20 more lines
   at a time (the last **↓** reaches the end of the file). You can comment on those lines too.
-- Hover a line and press **+** to comment on it. Anything not about one line goes in the **General comment** box,
-  sent with your review.
+- Hover a line and press **+** to comment on it; **shift-click** another line's **+** to comment on every line in
+  between. **± Suggest a change** puts the commented code in the comment for you to edit: the dev applies it exactly
+  as written, and the reviewer checks it's in. Anything not about lines goes in the **General comment** box, sent
+  with your review.
+- **Hide whitespace** drops changes that are only spaces or indentation (remembered in your browser). **Filter
+  files…** in the file tree narrows the files by name; **Collapse all** folds every file.
+- **Resolve** a comment from an earlier round once it's handled: it folds to one line on its code, and **Unresolve**
+  brings it back.
 - Tick **Viewed** on a file to fold it away (like GitHub); the eye in the file tree hides them. A viewed file
   comes back when the dev changes it.
 - Hold **.** for 2 seconds (or click **Open in editor**) to open the branch's worktree in VS Code, indexed (go to definition,

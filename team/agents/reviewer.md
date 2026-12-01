@@ -116,6 +116,8 @@ the task file, one round each time. You are still the last step before `done`, s
 since your last review:
 - Every comment of it must be **answered and done**: the dev's `- Reply:` says how, and the code shows it. A comment
   with no reply, or whose fix isn't in the code → **blocker** (evidence: "Lead Review round N, comment k").
+  A ```` ```suggestion ```` block is the exact code the lead wants: it must be in the code as written, unless the
+  reply says why not.
 - The lead's comments are binding like `PREFERENCES.md`, and they apply beyond the line they're on: the same problem
   elsewhere in the feature's diff → **should-fix**, citing the comment.
 - A reply that says `Not changed: …` (the dev thinks the comment conflicts with the spec) doesn't block: quote it in

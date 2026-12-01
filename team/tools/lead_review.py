@@ -33,7 +33,7 @@ SECTION_NOTE = ("<!-- The lead's code reviews, added by the console. Never edit 
                 "     of the newest round on its \"- Reply:\" line: `Fixed in <commit>: what changed`, or `Not changed: why`. -->")
 CHANGES_FROM = {"ready-for-review", "changes-requested", "done"}   # where "Request changes" can send a task back from
 BUSY = {"in-dev": "the dev is working on it", "in-review": "the reviewer is reviewing it"}
-MODES = ("feature", "since")   # the whole branch against its base, or what changed since your last review
+MODES = ("feature", "since", "commit")   # the whole branch against its base, what changed since your last review, one commit
 ACTIVE = ("in-dev", "changes-requested", "ready-for-review", "in-review", "blocked")
 
 
@@ -52,7 +52,8 @@ def load(task_id: str) -> dict:
         data = json.loads(_path(task_id).read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError):
         data = {}
-    return {"rounds": data.get("rounds", []), "pending": data.get("pending", []), "next": data.get("next", 1)}
+    return {"rounds": data.get("rounds", []), "pending": data.get("pending", []), "next": data.get("next", 1),
+            "resolved": data.get("resolved", [])}   # "<round>:<comment number>" of submitted comments you marked resolved
 
 
 def _save(task_id: str, data: dict) -> None:
@@ -134,9 +135,14 @@ def head(meta: dict) -> str:
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
-def _range(meta: dict, mode: str, last: str) -> tuple[str, str]:
+def _range(meta: dict, mode: str, last: str, commit: str = "") -> tuple[str, str]:
     """The git range for each view, and its description."""
     branch = meta["branch"]
+    if mode == "commit" and commit:
+        found = next((c for c in commits(meta) if c["sha"].startswith(commit)), None)
+        if not found:
+            raise ReviewError(f"Commit {commit[:7]} isn't one of this branch's commits.")
+        return f"{found['sha']}^..{found['sha']}", f"commit `{found['short']}`: {found['subject']}"
     if mode == "since" and last and _git(meta["project"], "merge-base", "--is-ancestor", last, branch).returncode == 0:
         return f"{last}..{branch}", f"what changed since your last review (`{last[:7]}`)"
     base = base_ref(meta)
@@ -185,9 +191,22 @@ def parse_diff(patch: str) -> list[dict]:
     return files
 
 
-def diff(task_id: str, mode: str = "feature") -> dict:
+def commits(meta: dict) -> list[dict]:
+    """The branch's own commits, oldest first: what "commit by commit" lists."""
+    if not head(meta):
+        return []
+    done = _git(meta["project"], "log", "--reverse", "--format=%H%x00%h%x00%s%x00%an%x00%aI", f"{base_ref(meta)}..{meta['branch']}")
+    out = []
+    for line in done.stdout.splitlines():
+        sha, short, subject, author, at = (line.split("\0") + [""] * 5)[:5]
+        out.append({"sha": sha, "short": short, "subject": subject, "author": author, "at": at})
+    return out
+
+
+def diff(task_id: str, mode: str = "feature", whitespace: bool = False, commit: str = "") -> dict:
     """What the lead looks at: the branch's diff, every round on the branch and the drafts. `task` is the task the
-    review goes to (the branch's current one), `opened` the one the lead opened it from."""
+    review goes to (the branch's current one), `opened` the one the lead opened it from. whitespace: hide changes
+    that are only spaces and indentation (git diff -w). commit: with mode "commit", the one commit to show."""
     opened, task_id = task_id, current_task(task_id)
     _, meta = _task(task_id)
     _adopt_drafts(task_id, meta)
@@ -198,15 +217,24 @@ def diff(task_id: str, mode: str = "feature") -> dict:
               "base": meta.get("base", ""), "dev": meta.get("dev", ""), "reviewer": meta.get("reviewer", ""),
               "mode": mode if mode in MODES else "feature", "head": head(meta), "last_reviewed": last, "files": [],
               "range": "", "describes": "", "rounds": all_rounds, "pending": data["pending"],
-              "can_request_changes": can_request_changes(meta), **code_folder(meta)}
+              "can_request_changes": can_request_changes(meta), "whitespace": whitespace,
+              **code_folder(meta)}
     if not result["head"]:
         result["describes"] = "There's no code yet: the branch is created when a dev claims the task."
         return result
-    rng, result["describes"] = _range(meta, mode if mode in MODES else "feature", last)
-    done = _git(meta["project"], "diff", "--no-color", "--no-ext-diff", "-M", "-U3", rng)
+    result["commits"] = commits(meta)
+    if result["mode"] == "commit" and not commit:
+        result["mode"] = "feature"
+    rng, result["describes"] = _range(meta, result["mode"], last, commit)
+    result["rev"] = rng.split("^..")[1] if result["mode"] == "commit" else result["head"]   # the code shown: for expanding lines
+    flags = ["-w"] if whitespace else []
+    done = _git(meta["project"], "diff", "--no-color", "--no-ext-diff", "-M", "-U3", *flags, rng)
     if done.returncode != 0:
         raise ReviewError(f"git diff {rng} failed: {done.stderr.strip()}")
-    result["range"], result["files"] = rng, _with_viewed(meta, parse_diff(done.stdout))
+    files = parse_diff(done.stdout)
+    result["range"], result["files"] = rng, files if result["mode"] == "commit" else _with_viewed(meta, files)
+    if whitespace:
+        result["files"] = [f for f in result["files"] if f["hunks"] or f["binary"] or f["status"] != "modified"]
     if not result["files"]:
         result["empty_reason"] = _why_empty(meta, rng)
     return result
@@ -328,7 +356,9 @@ def can_request_changes(meta: dict) -> str:
 
 # ---- comments and rounds ----------------------------------------------------------------
 
-def add_comment(task_id: str, body: str, file: str = "", line: int | None = None, side: str = "new", code: str = "") -> dict:
+def add_comment(task_id: str, body: str, file: str = "", line: int | None = None, side: str = "new", code: str = "",
+                start_line: int | None = None) -> dict:
+    """A draft comment on a line, or on lines start_line..line of one side of a file (code: those lines)."""
     task_id = current_task(task_id)
     if not body.strip():
         raise ReviewError("The comment is empty.")
@@ -339,6 +369,8 @@ def add_comment(task_id: str, body: str, file: str = "", line: int | None = None
             code = code.split("\n", 1)[1] if "\n" in code else ""
         comment = {"id": f"c{data['next']}", "file": file, "line": line, "side": "old" if side == "old" else "new",
                    "code": code.rstrip(), "body": body.strip()}
+        if start_line and line and 0 < start_line < line:
+            comment["start_line"] = start_line
         data["pending"].append(comment)
         data["next"] += 1
         _save(task_id, data)
@@ -369,7 +401,10 @@ def _where(c: dict) -> str:
         return "General"
     if not c.get("line"):
         return f"`{c['file']}`"
-    return f"`{c['file']}:{c['line']}`" if c.get("side") != "old" else f"`{c['file']}` (removed line {c['line']})"
+    lines = f"{c['start_line']}-{c['line']}" if c.get("start_line") else f"{c['line']}"
+    if c.get("side") == "old":
+        return f"`{c['file']}` (removed line{'s' if c.get('start_line') else ''} {lines})"
+    return f"`{c['file']}:{lines}`"
 
 
 def _indent(text: str, spaces: int = 3) -> str:
@@ -429,7 +464,8 @@ def submit(task_id: str, verdict: str, comment: str = "", mode: str = "feature")
             data["next"] += 1
         on_branch_so_far = branch_rounds(meta)
         last = on_branch_so_far[-1]["commit"] if on_branch_so_far else ""
-        _, describes = _range(meta, mode if mode in MODES else "feature", last)
+        view, _, sha = mode.partition(":")   # "commit:<sha>" when you reviewed one commit
+        _, describes = _range(meta, view if view in MODES else "feature", last, sha)
         r = {"n": len(data["rounds"]) + 1, "at": dt.datetime.now().isoformat(timespec="seconds"), "verdict": verdict,
              "commit": commit, "describes": describes, "status_before": meta.get("status", ""),
              # in reading order: by file and line, general comments last
@@ -478,14 +514,30 @@ def replies(text: str) -> dict[int, dict[int, str]]:
 
 
 def rounds(task_id: str) -> list[dict]:
-    """Every submitted round, newest last, each comment with the dev's reply ('' if none yet)."""
+    """Every submitted round, newest last, each comment with the dev's reply ('' if none yet) and whether you
+    marked it resolved."""
     path = find_task(task_id)
     answers = replies(path.read_text(encoding="utf-8")) if path else {}
+    data = load(task_id)
     out = []
-    for r in load(task_id)["rounds"]:
+    for r in data["rounds"]:
         got = answers.get(r["n"], {})
-        out.append({**r, "comments": [{**c, "number": i, "reply": got.get(i, "")} for i, c in enumerate(r["comments"], 1)]})
+        out.append({**r, "comments": [{**c, "number": i, "reply": got.get(i, ""), "resolved": f"{r['n']}:{i}" in data["resolved"]}
+                                      for i, c in enumerate(r["comments"], 1)]})
     return out
+
+
+def resolve(task_id: str, round_n: int, number: int, resolved: bool = True) -> dict:
+    """Mark a submitted comment resolved (it folds away on its line) or open again. task_id: the task its round is on."""
+    with lock():
+        data = load(task_id)
+        if not any(r["n"] == round_n and 0 < number <= len(r["comments"]) for r in data["rounds"]):
+            raise ReviewError(f"There's no comment {number} in round {round_n} of {task_id}.")
+        key = f"{round_n}:{number}"
+        keys = [k for k in data["resolved"] if k != key] + ([key] if resolved else [])
+        data["resolved"] = keys
+        _save(task_id, data)
+    return {"task": task_id, "round": round_n, "number": number, "resolved": resolved}
 
 
 # ---- every feature branch, for the Reviews page ------------------------------------------

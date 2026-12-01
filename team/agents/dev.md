@@ -124,6 +124,9 @@ one of them; check the whole diff against every one before handing off (step 7).
   and each reading as a lettered option, with your suggestion: "1.13 'move this into its own file': A)
   `GenerationStrategy` to `generation_strategy.py` · B) `LlmModel` and the types it uses to `llm_model.py`.
   Suggested: B." Build it once the lead answers.
+- A comment on `file:12-18` is about those lines together. A ```` ```suggestion ```` block in a comment is the exact
+  code to put in place of the commented line(s), as written (indentation included): apply it as is, then adapt only
+  what it obviously can't know (an import it needs, the same rename elsewhere).
 - Apply it **everywhere it applies**: if the lead corrected one spot ("errors are always `{ code, message }`"),
   fix every other place in the feature's diff (`git diff <base>...HEAD`) that has the same problem.
 - Answer **every** comment on its `- Reply:` line, in the task file, after committing:

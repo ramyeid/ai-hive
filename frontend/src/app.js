@@ -2192,25 +2192,60 @@ async function saveConfig(name, provider, model) {
 // ---- your code review (a pull request inside the console) ------------------------------------
 
 const REVIEW_VIEWS = [["feature", "Whole branch"], ["since", "Since your last review"]];
+const reviewParam = (name) => new URLSearchParams(location.hash.split("?")[1] || "").get(name) || "";
 const reviewView = () => {
-  const view = new URLSearchParams(location.hash.split("?")[1] || "").get("view");
-  return ["since", "earlier"].includes(view) ? view : "feature";
+  const view = reviewParam("view");
+  return ["since", "earlier"].includes(view) ? view : view === "commit" && reviewParam("commit") ? "commit" : "feature";
 };
-const reviewHref = (id, view) => `#/tasks/${encodeURIComponent(id)}/review${view && view !== "feature" ? `?view=${view}` : ""}`;
+const reviewCommit = () => reviewParam("commit").replace(/[^0-9a-f]/g, "");
+// Hide whitespace: changes that are only spaces or indentation drop out of the diff (git diff -w), remembered here.
+function reviewWs() {
+  try { return localStorage.getItem("reviewWs") === "1"; } catch { return false; }
+}
+const reviewHref = (id, view, commit) => `#/tasks/${encodeURIComponent(id)}/review${view && view !== "feature" ? `?view=${view}${view === "commit" ? `&commit=${commit}` : ""}` : ""}`;
 const lineKey = (file, side, line) => `${file}\u0000${side}\u0000${line}`;
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 function commentWhere(c) {
   if (!c.file) return "General comment";
   if (!c.line) return `<code>${esc(c.file)}</code>`;
-  return c.side === "old" ? `<code>${esc(c.file)}</code> <span class="muted">removed line ${c.line}</span>` : `<code>${esc(c.file)}:${c.line}</code>`;
+  const lines = c.start_line ? `${c.start_line}–${c.line}` : `${c.line}`;
+  return c.side === "old" ? `<code>${esc(c.file)}</code> <span class="muted">removed line${c.start_line ? "s" : ""} ${lines}</span>` : `<code>${esc(c.file)}:${lines}</code>`;
 }
+const linesLabel = (c) => c.start_line ? `<span class="muted range-label">Lines ${c.start_line}–${c.line}</span>` : "";
+
+// A comment's text, with each \`\`\`suggestion block shown as the change it proposes: the commented lines, then the
+// lines to put instead (what the dev applies exactly, like a suggested change on GitHub).
+function commentBody(c) {
+  const parts = String(c.body).split(/```suggestion[ \t]*\n([\s\S]*?)\n?```/);
+  return parts.map((part, i) => i % 2 ? suggestionHtml(c, part) : part.trim() ? `<div class="prose body">${md(part)}</div>` : "").join("");
+}
+function suggestionHtml(c, proposed) {
+  const n = c.start_line ? c.line - c.start_line + 1 : 1;
+  const original = c.code ? c.code.split("\n").slice(-n) : [];
+  const after = proposed === "" ? [] : proposed.split("\n");
+  const row = (kind, mark, text) => `<tr class="${kind}"><td class="code ${kind}"><span class="mark">${mark}</span>${esc(text)}</td></tr>`;
+  // lines the suggestion keeps show as they are; only what it removes and adds is marked
+  const lcs = Array.from({ length: original.length + 1 }, () => new Array(after.length + 1).fill(0));
+  for (let i = original.length - 1; i >= 0; i--)
+    for (let j = after.length - 1; j >= 0; j--)
+      lcs[i][j] = original[i] === after[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+  const rows = [];
+  let i = 0, j = 0;
+  while (i < original.length || j < after.length) {
+    if (i < original.length && j < after.length && original[i] === after[j]) { rows.push(row("ctx", " ", original[i])); i++; j++; }
+    else if (i < original.length && (j >= after.length || lcs[i + 1][j] >= lcs[i][j + 1])) rows.push(row("del", "-", original[i++]));
+    else rows.push(row("add", "+", after[j++]));
+  }
+  return `<div class="suggestion"><div class="sg-head">Suggested change</div><table class="code-diff sg"><tbody>${rows.join("")}</tbody></table></div>`;
+}
+const resolveButton = (c, r) => r.verdict === "changes" && r.task ? `<button class="act-link resolve" data-action="resolve-comment" data-task="${esc(r.task)}" data-round="${r.n}" data-number="${c.number}" data-resolved="${!c.resolved}">${c.resolved ? "Unresolve" : "Resolve"}</button>` : "";
 
 function draftCard(c, { where = false } = {}) {
   return `<div class="review-comment draft" data-comment="${esc(c.id)}">
-    <div class="who"><span class="pill lead">Draft</span>${where ? ` ${commentWhere(c)}` : ""}</div>
+    <div class="who"><span class="pill lead">Draft</span>${where ? ` ${commentWhere(c)}` : ` ${linesLabel(c)}`}</div>
     ${where && c.code ? `<pre class="snippet">${esc(c.code)}</pre>` : ""}
-    <div class="prose body">${md(c.body)}</div>
+    ${commentBody(c)}
     <div class="btn-row"><button class="btn small" data-action="edit-comment" data-id="${esc(c.id)}">Edit</button>
       <button class="btn small" data-action="delete-comment" data-id="${esc(c.id)}">Delete</button></div></div>`;
 }
@@ -2218,10 +2253,12 @@ function draftCard(c, { where = false } = {}) {
 // A submitted comment, shown back on its line, with the dev's reply.
 function postedCard(c, r, dev) {
   const asked = r.verdict === "changes";
-  return `<div class="review-comment posted ${asked ? "" : "approved"}">
-    <div class="who"><span class="pill ${asked ? "lead" : "dev"}">Round ${r.n}</span> <span class="muted">${esc(ago(r.at))}</span></div>
-    <div class="prose body">${md(c.body)}</div>
+  const card = `<div class="review-comment posted ${asked ? "" : "approved"}">
+    <div class="who"><span class="pill ${asked ? "lead" : "dev"}">Round ${r.n}</span> <span class="muted">${esc(ago(r.at))}</span> ${linesLabel(c)}${resolveButton(c, r)}</div>
+    ${commentBody(c)}
     ${asked ? `<div class="reply ${c.reply ? "" : "none"}"><span class="pill dev">${esc(dev ? nameOf(dev) : "Dev")}</span> ${c.reply ? esc(c.reply) : "No reply yet."}</div>` : ""}</div>`;
+  // a resolved thread folds to one line, like on GitHub
+  return c.resolved ? `<details class="resolved-thread"><summary><span class="pill">Resolved</span> <span class="muted">${esc(plainLine(c.body).slice(0, 90))}</span></summary>${card}</details>` : card;
 }
 
 // Where each submitted comment sits in this view: the line in the same file and side whose code is still the line
@@ -2254,7 +2291,7 @@ function reviewLayout() {
 
 // Word-level changes inside a modified line, like GitHub: the removed line and the line that replaced it each get
 // the words that differ highlighted. Lines that share too little are left plain (they were rewritten, not edited).
-const inline = new WeakMap();   // diff line -> its HTML with the changed words marked
+const inline = new WeakMap();   // diff line -> [[text, changed]]: its words, the changed ones marked
 const wordsOf = (text) => text.match(/\w+|\s+|[^\w\s]/g) || [];
 
 function markChanges(del, add) {
@@ -2272,20 +2309,80 @@ function markChanges(del, add) {
     else if (j < b.length && (i >= a.length || dp[i][j + 1] >= dp[i + 1][j])) outB.push([b[j++], true]);
     else outA.push([a[i++], true]);
   }
-  const html = (parts) => {
+  const marked = (parts) => {
     // a lone unchanged character between two changes (a quote, a comma) reads better inside the highlight
     for (let k = 1; k < parts.length - 1; k++) if (!parts[k][1] && parts[k][0].length === 1 && parts[k - 1][1] && parts[k + 1][1]) parts[k][1] = true;
-    let out = "", open = false;
-    for (const [t, changed] of parts) {
-      const mark = changed && t.trim() !== "" || (changed && open);
-      if (mark && !open) { out += '<span class="chg">'; open = true; }
-      if (!mark && open) { out += "</span>"; open = false; }
-      out += esc(t);
-    }
-    return out + (open ? "</span>" : "");
+    let open = false;
+    return parts.map(([t, changed]) => { open = changed && t.trim() !== "" || (changed && open); return [t, open]; });
   };
-  inline.set(del, html(outA));
-  inline.set(add, html(outB));
+  inline.set(del, marked(outA));
+  inline.set(add, marked(outB));
+}
+
+// ---- Syntax colours (highlight.js, loaded the first time you open a review) ----
+// Each hunk is coloured as a block, one side at a time, so a comment or a string over several lines reads right;
+// lines you expand are coloured from the whole file.
+const LANGS = { js: "javascript", mjs: "javascript", cjs: "javascript", jsx: "javascript", ts: "typescript", tsx: "typescript", mts: "typescript",
+  py: "python", rb: "ruby", go: "go", rs: "rust", java: "java", kt: "kotlin", kts: "kotlin", swift: "swift", c: "c", h: "c", cc: "cpp", cpp: "cpp",
+  hpp: "cpp", cs: "csharp", php: "php", sql: "sql", sh: "bash", bash: "bash", zsh: "bash", yml: "yaml", yaml: "yaml", json: "json", md: "markdown",
+  html: "xml", htm: "xml", xml: "xml", svg: "xml", vue: "xml", css: "css", scss: "scss", less: "less", lua: "lua", r: "r", dart: "dart",
+  proto: "protobuf", graphql: "graphql", gql: "graphql", ini: "ini", toml: "ini", cfg: "ini", conf: "nginx", mk: "makefile", pl: "perl", m: "objectivec" };
+function langOf(path) {
+  const name = path.split("/").pop().toLowerCase();
+  if (name === "dockerfile" || name.startsWith("dockerfile.")) return "dockerfile";
+  if (name === "makefile") return "makefile";
+  const lang = name.includes(".") ? LANGS[name.split(".").pop()] : "";
+  return lang && window.hljs?.getLanguage(lang) ? lang : "";
+}
+let hljsLoading = null;
+const loadHljs = () => hljsLoading ||= loadAsset("script", { src: "/static/vendor/highlight/highlight.min.js" }).catch(() => null);
+const syntax = new WeakMap();   // diff line -> [[text, classes]]: its colours
+const HL_ENTITIES = { "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#x27;": "'", "&#39;": "'", "&amp;": "&" };
+
+// Lines of code coloured together: for each line, its pieces of text and their classes (null if it can't).
+function colourLines(texts, lang) {
+  if (!lang || !texts.length || texts.join("").length > 200000) return null;
+  let html;
+  try { html = hljs.highlight(texts.join("\n"), { language: lang, ignoreIllegals: true }).value; } catch { return null; }
+  const out = texts.map(() => []), stack = [];
+  let line = 0;
+  for (const m of html.matchAll(/<span class="([^"]*)">|<\/span>|([^<]+)/g)) {
+    if (m[1] !== undefined) stack.push(m[1]);
+    else if (m[0] === "</span>") stack.pop();
+    else m[2].replace(/&(lt|gt|quot|amp|#x27|#39);/g, (e) => HL_ENTITIES[e]).split("\n").forEach((piece, i) => {
+      if (i) line++;
+      if (piece && out[line]) out[line].push([piece, stack.join(" ")]);
+    });
+  }
+  return out;
+}
+function colourHunk(h, lang) {
+  if (!lang || syntax.has(h)) return;
+  syntax.set(h, true);
+  const after = h.lines.filter((l) => l.t !== "-"), before = h.lines.filter((l) => l.t !== "+");
+  const a = colourLines(after.map((l) => l.s), lang), b = colourLines(before.map((l) => l.s), lang);
+  if (a) after.forEach((l, i) => syntax.set(l, a[i]));
+  if (b) before.forEach((l, i) => { if (l.t === "-") syntax.set(l, b[i]); });
+}
+
+// A line's HTML: its colours, with the words that changed marked on top.
+function lineHtml(l) {
+  const colours = syntax.get(l), changes = inline.get(l);
+  if (!colours && !changes) return esc(l.s);
+  const a = colours && colours.reduce((n, [t]) => n + t.length, 0) === l.s.length ? colours : [[l.s, ""]];
+  const b = changes || [[l.s, false]];
+  let out = "", open = false, i = 0, j = 0, ai = 0, bj = 0;
+  while (i < a.length && j < b.length) {
+    const [ta, cls] = a[i], [tb, changed] = b[j];
+    const n = Math.min(ta.length - ai, tb.length - bj);
+    if (changed !== open) { out += changed ? '<span class="chg">' : "</span>"; open = changed; }
+    const text = esc(ta.substr(ai, n));
+    out += cls ? `<span class="${cls}">${text}</span>` : text;
+    ai += n; bj += n;
+    if (ai >= ta.length) { i++; ai = 0; }
+    if (bj >= tb.length) { j++; bj = 0; }
+  }
+  return out + (open ? "</span>" : "");
 }
 
 // Pair each run of removed lines with the added lines right after it, in order (what GitHub compares word by word).
@@ -2330,7 +2427,7 @@ function editorUrl(path) {
 // One line of code as a cell you can comment on: the anchor holds where it is and its text.
 function codeCell(f, l, side, kind) {
   const line = side === "old" ? l.o : l.n;
-  return `<td class="code ${kind}" data-file="${esc(f.path)}" data-side="${side}" data-line="${line}" data-s="${esc(l.s)}"><button class="add-comment" data-action="comment-line" aria-label="Comment on line ${line} of ${esc(f.path)}" title="Comment on this line">+</button><span class="mark">${l.t === " " ? " " : l.t}</span>${inline.get(l) ?? esc(l.s)}</td>`;
+  return `<td class="code ${kind}" data-file="${esc(f.path)}" data-side="${side}" data-line="${line}" data-s="${esc(l.s)}"><button class="add-comment" data-action="comment-line" aria-label="Comment on line ${line} of ${esc(f.path)}" title="Comment on this line">+</button><span class="mark">${l.t === " " ? " " : l.t}</span>${lineHtml(l)}</td>`;
 }
 
 // Lines of a hunk side by side: unchanged lines on both sides, removed lines next to the lines that replaced them.
@@ -2357,6 +2454,7 @@ const EXPAND_STEP = 20;
 let reviewCtx = null;                        // what the review page drew with, to draw one file again
 const reviewSource = new Map();              // "head:path" -> the file's lines
 const reviewExpanded = new Map();            // "head:path" -> { gap start line: { down, up } }
+const reviewColours = new Map();             // "head:path" -> the file's lines coloured
 
 // The gaps of unchanged lines in a file's new version: before each hunk, and after the last one.
 function diffGaps(f) {
@@ -2383,8 +2481,12 @@ function gapRows(f, gap, layout, cols) {
   const size = gap.to - gap.from + 1;   // Infinity until the file is fetched (after the last hunk)
   if (size <= 0 || f.status === "deleted" || f.binary) return gap.before ? [`<tr class="hunk"><td colspan="${cols}">${esc(gap.before.header)}</td></tr>`] : [];
   const down = Math.min(open.down, size), up = Math.min(open.up, size - down), hidden = size - down - up;
+  const lang = langOf(f.path);
+  if (src && lang && !reviewColours.has(key)) reviewColours.set(key, colourLines(src, lang));
   const line = (n) => {
     const l = { t: " ", o: n + gap.delta, n, s: src?.[n - 1] ?? "" };
+    const colours = reviewColours.get(key)?.[n - 1];
+    if (colours) syntax.set(l, colours);
     return layout === "split"
       ? `<tr class="ctx expanded"><td class="ln">${l.o}</td>${codeCell(f, l, "new", "ctx")}<td class="ln">${l.n}</td>${codeCell(f, l, "new", "ctx")}</tr>`
       : `<tr class="ctx expanded"><td class="ln">${l.o}</td><td class="ln">${l.n}</td>${codeCell(f, l, "new", "ctx")}</tr>`;
@@ -2449,8 +2551,10 @@ function diffFile(f, drafts, shown, posted = new Map(), dev = "", layout = "unif
       for (const c of drafts.get(key) || []) rows.push(`<tr class="comment-row"><td colspan="${cols}">${draftCard(c)}</td></tr>`);
     }
   };
+  const lang = langOf(f.path);
   f.hunks.forEach((h, k) => {
     markHunk(h.lines);
+    colourHunk(h, lang);
     rows.push(...(gaps[k] ? gapRows(f, gaps[k], layout, cols) : [`<tr class="hunk"><td colspan="${cols}">${esc(h.header)}</td></tr>`]));
     if (layout === "split") {
       for (const p of pairUp(h.lines)) {
@@ -2528,7 +2632,8 @@ function fileTree(files, drafts) {
       <button class="icon-btn tree-fold" data-action="tree-fold" data-open="false" aria-label="Collapse all folders" title="Collapse all folders">${FOLD_ICON(false)}</button>
       <button class="icon-btn hide-viewed" data-action="hide-viewed" aria-pressed="${hideViewed()}" aria-label="Hide viewed files" title="${hideViewed() ? "Show" : "Hide"} the files you marked viewed">${eyeIcon(hideViewed())}</button>
       <button class="icon-btn tree-hide" data-action="review-tree" aria-label="Hide the files" title="Hide the files, show only the diff"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.5"/><path d="M6 2.8v10.4M10.5 6.2 8.7 8l1.8 1.8"/></svg></button></div>
-    <ul class="tree">${render(root, "")}</ul></aside>`;
+    <input type="search" id="tree-filter" class="tree-filter" placeholder="Filter files…" aria-label="Filter files" autocomplete="off" spellcheck="false">
+    <ul class="tree">${render(root, "")}</ul><p class="muted tree-none" hidden>No file matches.</p></aside>`;
 }
 
 const FOLD_ICON = (open) => `<svg class="ico" viewBox="0 0 16 16" aria-hidden="true">${open
@@ -2564,8 +2669,8 @@ for (const type of ["wheel", "touchmove", "keydown"]) addEventListener(type, () 
 
 function roundCard(r, dev) {
   const asked = r.verdict === "changes";
-  const items = r.comments.map((c) => `<li><div class="who">${commentWhere(c)}</div>
-      ${c.code ? `<pre class="snippet">${esc(c.code)}</pre>` : ""}<div class="prose">${md(c.body)}</div>
+  const items = r.comments.map((c) => `<li class="${c.resolved ? "is-resolved" : ""}"><div class="who">${commentWhere(c)}${c.resolved ? ` <span class="pill">Resolved</span>` : ""}${resolveButton(c, r)}</div>
+      ${c.code ? `<pre class="snippet">${esc(c.code)}</pre>` : ""}${commentBody(c)}
       ${asked ? `<div class="reply ${c.reply ? "" : "none"}"><span class="pill dev">${esc(dev ? nameOf(dev) : "Dev")}</span> ${c.reply ? esc(c.reply) : "No reply yet."}</div>` : ""}</li>`).join("");
   return `<article class="review-round ${asked ? "changes" : "approved"}">
     <header><strong>Round ${r.shown || r.n}</strong>${r.onTask ? ` <a class="muted" href="#/tasks/${esc(r.onTask)}">${esc(r.onTask)}</a>` : ""} <span class="pill ${asked ? "lead" : "dev"}">${asked ? "Changes requested" : "Approved"}</span>
@@ -2577,8 +2682,9 @@ function roundCard(r, dev) {
 async function CodeReview(r) {
   const view = reviewView();
   const earlier = view === "earlier";   // your earlier reviews, in their own tab (the diff tabs show their comments on the lines)
+  const ws = reviewWs(), sha = view === "commit" ? reviewCommit() : "";
   const [t, d] = await Promise.all([api(`/api/tasks/${encodeURIComponent(r.id)}`),
-    api(`/api/tasks/${encodeURIComponent(r.id)}/review?mode=${earlier ? "feature" : view}`)]);
+    api(`/api/tasks/${encodeURIComponent(r.id)}/review?mode=${earlier ? "feature" : view}&ws=${ws}${sha ? `&commit=${sha}` : ""}`), loadHljs()]);
   const drafts = new Map();
   for (const c of d.pending) {
     if (!c.file || !c.line) continue;
@@ -2588,7 +2694,7 @@ async function CodeReview(r) {
   const shown = new Set();
   const posted = placePosted(d.files, d.rounds, d.head);
   const layout = reviewLayout();
-  reviewCtx = { task: d.task, head: d.head, files: d.files, drafts, posted, dev: d.dev, layout };
+  reviewCtx = { task: d.task, head: d.rev || d.head, files: d.files, drafts, posted, dev: d.dev, layout };
   const files = d.files.map((f, i) => diffFile(f, drafts, shown, posted, d.dev, layout, i)).join("");
   const treeOn = reviewTreeShown() && d.files.length > 0;
   const treeStrip = `<button class="tree-strip" data-action="review-tree" aria-label="Show the files" title="Show the files">
@@ -2621,13 +2727,17 @@ async function CodeReview(r) {
     ${sent}
     <section class="section">
       <div class="review-bar"><nav class="tabs" aria-label="What to compare">${tabs}</nav>
+        ${!earlier && (d.commits || []).length > 1 ? `<select id="review-commit" class="commit-pick" aria-label="Review one commit">
+          <option value="">All ${d.commits.length} commits</option>${d.commits.map((c, i) => `<option value="${esc(c.short)}" ${d.mode === "commit" && c.sha.startsWith(sha) ? "selected" : ""}>${i + 1}. ${esc(c.short)} ${esc(c.subject.slice(0, 70))}</option>`).join("")}</select>` : ""}
         ${!earlier && d.head && editorOn() ? `<button class="btn small open-editor" data-action="open-folder" title="Open the branch in ${editorName()} (or hold .)">Open in editor <kbd>.</kbd></button>` : ""}
-        ${d.files.length && !earlier ? `<button class="btn small tree-toggle" data-action="review-tree" aria-pressed="${treeOn}" title="Show or hide the file tree">Files</button>` : ""}
+        ${d.files.length && !earlier ? `<button class="btn small tree-toggle" data-action="review-tree" aria-pressed="${treeOn}" title="Show or hide the file tree">Files</button>
+          <button class="btn small" data-action="review-fold-all" title="Fold or unfold every file">${FOLD_ICON(false)}<span>Collapse all</span></button>` : ""}
+        ${earlier || !d.head ? "" : `<button class="btn small" data-action="review-ws" aria-pressed="${ws}" title="Hide changes that are only spaces or indentation">Hide whitespace</button>`}
         ${earlier ? "" : `<div class="segmented" role="group" aria-label="Layout">${[["unified", "Unified"], ["split", "Side by side"]].map(([v, label]) =>
           `<button class="btn small" data-action="review-layout" data-layout="${v}" aria-pressed="${v === layout}">${label}</button>`).join("")}</div>`}</div>
-      ${earlier ? `<p class="muted">Every review you've submitted on this branch, newest first, with ${esc(dev || "the dev")}'s replies. Your comments also show on their lines in the other tabs.</p>${rounds}` : `<p class="muted">Showing ${esc(d.describes.replace(/`/g, ""))}${d.files.length ? `: ${plural(d.files.length, "file")}, <span class="plus">+${adds}</span> <span class="minus">−${dels}</span>` : ""}. Hover a line and press <b>+</b> to comment on it.</p>
+      ${earlier ? `<p class="muted">Every review you've submitted on this branch, newest first, with ${esc(dev || "the dev")}'s replies. Your comments also show on their lines in the other tabs.</p>${rounds}` : `<p class="muted">Showing ${esc(d.describes.replace(/`/g, ""))}${d.files.length ? `: ${plural(d.files.length, "file")}, <span class="plus">+${adds}</span> <span class="minus">−${dels}</span>` : ""}. Hover a line and press <b>+</b> to comment on it; shift-click another line's <b>+</b> to comment on all the lines between.${ws ? " Whitespace changes are hidden." : ""}</p>
 
-      ${files ? `<div class="review-body ${treeOn ? "with-tree" : "tree-folded"} ${hideViewed() ? "hide-viewed" : ""}">${fileTree(d.files, drafts)}${treeStrip}<div class="review-diffs">${files}</div></div>`
+      ${files ? `<div class="review-body ${treeOn ? "with-tree" : "tree-folded"} ${hideViewed() ? "hide-viewed" : ""} ${d.mode === "commit" ? "commit-view" : ""}">${fileTree(d.files, drafts)}${treeStrip}<div class="review-diffs">${files}</div></div>`
         : `<div class="empty">${d.head ? esc(d.empty_reason || "No changes in this view.") : esc(d.describes)}</div>`}`}
     </section>
     ${earlier ? "" : `<section class="section review-submit" id="review-submit"><h2>Your review</h2>
@@ -2843,6 +2953,22 @@ function sentBanner(s, d) {
 }
 
 // Up to three lines ending at this one, on the same side, as the comment's code context.
+// Where a run of comments starts: the line you last pressed + on (shift-click another one for a range).
+let commentAnchor = null, lastClickShift = false;
+document.addEventListener("click", (e) => { lastClickShift = e.shiftKey; }, true);
+
+// The code cells of one side of a file's table for lines start..end, one per line, in order.
+function rangeCells(table, side, start, end) {
+  const seen = new Set();
+  return [...table.querySelectorAll("td.code[data-line]")].filter((c) => {
+    const n = Number(c.dataset.line);
+    const mine = c.dataset.side === side || (side === "new" && c.classList.contains("ctx"));
+    if (!mine || n < start || n > end || seen.has(n)) return false;
+    seen.add(n);
+    return true;
+  }).sort((a, b) => a.dataset.line - b.dataset.line);
+}
+
 function codeAbove(cell) {
   const side = cell.dataset.side, lines = [cell.dataset.s];
   let prev = cell.closest("tr").previousElementSibling;
@@ -3063,27 +3189,65 @@ const reviewActions = {
     try { localStorage.setItem("reviewLayout", el.dataset.layout); } catch { /* remembered for this page only */ }
     render(true);
   },
+  // + on a line comments on it; shift-click another line's + (same file, same side) to comment on every line between.
   "comment-line": (el) => {
-    const cell = el.closest("td");
-    const row = el.closest("tr");
+    let cell = el.closest("td");
+    const { file, side } = cell.dataset, at = Number(cell.dataset.line), table = cell.closest("table");
+    let start = at, end = at;
+    if (lastClickShift && commentAnchor && commentAnchor.file === file && commentAnchor.side === side && commentAnchor.line !== at && commentAnchor.table === table) {
+      start = Math.min(commentAnchor.line, at); end = Math.max(commentAnchor.line, at);
+      table.querySelectorAll(".comment-form-row").forEach((r) => r.remove());
+      cell = [...table.querySelectorAll(`td.code[data-side="${side}"][data-line="${end}"]`)].pop() || cell;
+    } else commentAnchor = { file, side, line: at, table };
+    document.querySelectorAll("tr.in-range").forEach((r) => r.classList.remove("in-range"));
+    const cells = rangeCells(table, side, start, end);
+    if (start !== end) cells.forEach((c) => c.closest("tr").classList.add("in-range"));
+    const row = cell.closest("tr");
     let after = row;
     while (after.nextElementSibling?.classList.contains("comment-row")) after = after.nextElementSibling;
     if (after.nextElementSibling?.classList.contains("comment-form-row")) return after.nextElementSibling.querySelector("textarea").focus();
+    const what = start === end ? `line ${end}` : `lines ${start}–${end}`;
     after.insertAdjacentHTML("afterend", `<tr class="comment-form-row"><td colspan="${row.cells.length}"><form class="comment-form">
-      <textarea rows="3" aria-label="Your comment on line ${cell.dataset.line}" placeholder="What should change here, and why?"></textarea>
-      <div class="btn-row"><button class="btn small primary" type="submit">Add comment</button><button class="btn small" type="button" data-action="cancel-comment">Cancel</button></div></form></td></tr>`);
+      ${start === end ? "" : `<p class="range-label">Comment on ${what}</p>`}
+      <textarea rows="3" aria-label="Your comment on ${what}" placeholder="What should change here, and why?"></textarea>
+      <div class="btn-row"><button class="btn small primary" type="submit">Add comment</button><button class="btn small" type="button" data-action="cancel-comment">Cancel</button>
+        <button class="btn small suggest-change" type="button" title="Write the exact code to put instead: the dev applies it as written">± Suggest a change</button></div></form></td></tr>`);
     const form = after.nextElementSibling.querySelector("form");
     const text = form.querySelector("textarea");
+    const code = start === end ? codeAbove(cell) : cells.map((c) => c.dataset.s).join("\n");
+    const lines = cells.map((c) => c.dataset.s).join("\n") || cell.dataset.s;
+    form.querySelector(".suggest-change").addEventListener("click", () => {
+      const block = "```suggestion\n" + lines + "\n```";
+      text.value = (text.value.trim() ? text.value.trimEnd() + "\n\n" : "") + block;
+      text.focus();
+      const at = text.value.lastIndexOf("```") - 1;   // the cursor at the end of the suggested code
+      text.setSelectionRange(at, at);
+      text.rows = Math.min(14, text.value.split("\n").length + 1);
+    });
     text.focus();
     text.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) form.requestSubmit(); });
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (!text.value.trim()) return text.focus();
-      const saved = await saveDraft({ body: text.value, file: cell.dataset.file, line: Number(cell.dataset.line), side: cell.dataset.side, code: codeAbove(cell) });
-      if (saved) render(true);
+      const saved = await saveDraft({ body: text.value, file, line: end, start_line: start === end ? null : start, side, code });
+      if (saved) { commentAnchor = null; render(true); }
     });
   },
-  "cancel-comment": (el) => el.closest("tr").remove(),
+  "resolve-comment": async (el) => {
+    const done = await act(() => api(`/api/tasks/${encodeURIComponent(route().id)}/review/resolve`, { method: "POST",
+      body: { task: el.dataset.task, round: Number(el.dataset.round), number: Number(el.dataset.number), resolved: el.dataset.resolved === "true" } }));
+    if (done) render(true);
+  },
+  "review-ws": () => {
+    try { localStorage.setItem("reviewWs", reviewWs() ? "0" : "1"); } catch { /* this page only */ }
+    render(true);
+  },
+  "review-fold-all": (el) => {
+    const files = [...document.querySelectorAll(".review-file")], open = files.some((f) => f.open);
+    files.forEach((f) => { f.open = !open; });
+    el.innerHTML = `${FOLD_ICON(open)}<span>${open ? "Expand all" : "Collapse all"}</span>`;
+  },
+  "cancel-comment": (el) => { el.closest("tr").remove(); document.querySelectorAll("tr.in-range").forEach((r) => r.classList.remove("in-range")); },
   "edit-comment": (el) => {
     const card = el.closest(".review-comment");
     if (card.querySelector("textarea")) return;
@@ -3117,7 +3281,7 @@ const reviewActions = {
   "submit-review": async (el) => {
     const id = route().id, verdict = el.dataset.verdict;
     const comment = document.getElementById("review-note").value;
-    const done = await act(() => api(`/api/tasks/${encodeURIComponent(id)}/review/submit`, { method: "POST", body: { verdict, comment, mode: reviewView() } }));
+    const done = await act(() => api(`/api/tasks/${encodeURIComponent(id)}/review/submit`, { method: "POST", body: { verdict, comment, mode: reviewView() === "commit" ? `commit:${reviewCommit()}` : reviewView() } }));
     if (!done) return;
     state.reviewNote[id] = "";
     const told = verdict === "changes" && await pingDev(done.dev, id);
@@ -3952,6 +4116,30 @@ actions["pick-task"] = (el) => {
   text.selectionStart = text.selectionEnd = before.length;
   document.getElementById("task-suggest").hidden = true;
 };
+
+// Code review: pick one commit to review, or all of them.
+document.addEventListener("change", (e) => {
+  if (e.target.id !== "review-commit") return;
+  location.hash = reviewHref(route().id, e.target.value ? "commit" : "feature", e.target.value);
+});
+
+// Code review: filter the changed files by name (the tree and the diffs below it).
+document.addEventListener("input", (e) => {
+  if (e.target.id !== "tree-filter") return;
+  const q = e.target.value.trim().toLowerCase();
+  let any = false;
+  document.querySelectorAll(".review-file").forEach((f) => {
+    const hit = !q || f.dataset.path.toLowerCase().includes(q);
+    f.classList.toggle("filtered-out", !hit);
+    document.querySelector(`.tree-file[data-index="${f.dataset.index}"]`)?.closest("li").classList.toggle("filtered-out", !hit);
+    any ||= hit;
+  });
+  // a folder with nothing left in it goes too
+  [...document.querySelectorAll(".review-tree details[data-dir]")].reverse().forEach((d) => {
+    d.closest("li").classList.toggle("filtered-out", !!q && [...d.querySelectorAll(":scope > ul > li")].every((li) => li.classList.contains("filtered-out")));
+  });
+  document.querySelector(".tree-none").hidden = any;
+});
 
 // Close an open ⋯ menu when clicking anywhere else.
 document.addEventListener("click", (e) => {
