@@ -12,6 +12,7 @@ import secrets
 import subprocess
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from contextlib import asynccontextmanager
 
@@ -286,7 +287,9 @@ def create_app(manager: AgentManager | None = None, slack_bridge: SlackBridge | 
         return {"agents": [r.info() for r in manager.agents.values()],
                 "settings": public_settings(), "kit": str(store.KIT), "terminal": terminal.ENABLED,
                 "editor_browser": editor.enabled(),
-                "improvements": sum(1 for p in team.proposals() if p["status"] == "pending")}
+                "improvements": sum(1 for p in team.proposals() if p["status"] == "pending"),
+                # times in events are this server's local time without a zone: the browser needs its offset
+                "utc_offset_min": int(datetime.now().astimezone().utcoffset().total_seconds() // 60)}
 
     # ---- the Coach's proposals, and the history of the team's instructions ----------------
 
@@ -548,11 +551,13 @@ def create_app(manager: AgentManager | None = None, slack_bridge: SlackBridge | 
         return store.list_sessions(agent)
 
     @app.get("/api/sessions/{session_id}")
-    async def session(session_id: str):
+    async def session(session_id: str, count: bool = False):
+        """The conversation; with count=true only how many events it has (the chat's check that it missed nothing)."""
         meta = store.get_session(session_id)
         if not meta:
             raise HTTPException(404, "Session not found.")
-        return {"id": session_id, **meta, "events": store.read_events(session_id)}
+        events = store.read_events(session_id)
+        return {"id": session_id, "count": len(events)} if count else {"id": session_id, **meta, "events": events}
 
     # ---- board -------------------------------------------------------------------------
 

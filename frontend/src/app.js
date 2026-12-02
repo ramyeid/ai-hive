@@ -251,9 +251,29 @@ async function act(fn, done) {
   }
 }
 
+// Event times are the server's local time with no zone ("2026-12-02T14:32:05"): read them in the server's zone,
+// so a server on UTC and a browser in Cairo agree.
+let serverOffset = null;
+function when(iso) {
+  if (!iso || /(Z|[+-]\d\d:?\d\d)$/.test(iso) || serverOffset === null) return new Date(iso);
+  const sign = serverOffset < 0 ? "-" : "+", m = Math.abs(serverOffset);
+  return new Date(`${iso}${sign}${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`);
+}
+// A message's time, small, like Claude Code: "14:32", the full date on hover; days apart get a divider.
+const clock = (iso) => when(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const fullTime = (iso) => when(iso).toLocaleString([], { weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const stamp = (iso) => iso ? `<time class="msg-time" datetime="${esc(iso)}" title="${esc(fullTime(iso))}">${clock(iso)}</time>` : "";
+function dayLabel(iso) {
+  const d = when(iso), today = new Date(), yesterday = new Date();
+  yesterday.setDate(today.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return "Today";
+  if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return d.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long", ...(d.getFullYear() !== today.getFullYear() ? { year: "numeric" } : {}) });
+}
+
 function ago(iso) {
   if (!iso) return "";
-  const then = new Date(iso);
+  const then = when(iso);
   const mins = Math.round((Date.now() - then) / 60000);
   if (mins < 1) return "just now";
   if (mins < 60) return `${mins} min ago`;
@@ -311,6 +331,7 @@ async function loadState() {
   const data = await api("/api/state");
   state.settings = data.settings;
   state.kit = data.kit;
+  if (Number.isFinite(data.utc_offset_min)) serverOffset = data.utc_offset_min;
   state.terminal = data.terminal;
   state.editorBrowser = !!data.editor_browser;
   const improvements = document.getElementById("improvements-badge");
@@ -353,7 +374,7 @@ function onEvent(event) {
       if (event.agent.session_id && route().page === "agent" && route().id === event.agent.name) resync();
     }
     renderRail();
-    refreshIf(["overview"]);
+    refreshSoon(["overview"]);
     if (route().page === "agent" && route().id === event.agent.name) renderAgentChrome(event.agent.name);
     if (event.agent.name === "orchestrator") renderDrawer();
     if (route().page === "office") officeRefresh();
@@ -373,22 +394,30 @@ function onEvent(event) {
     const s = (state.stream[event.agent] ||= emptyStream());
     if (event.block === "tool") s.tool = event.text;
     else s[event.block] += event.text;
-    if (route().page === "agent" && route().id === event.agent) renderLive(event.agent);
+    if (route().page === "agent" && route().id === event.agent) renderLiveSoon(event.agent);
     return;
   }
   if (event.agent && event.session && event.session === state.agents[event.agent]?.session_id) {
     if (["text", "thinking", "tool", "permission", "result", "error"].includes(event.kind)) state.stream[event.agent] = emptyStream();
     (state.live[event.agent] ||= []).push(event);
     const r = route();
-    if (r.page === "agent" && r.id === event.agent) renderTranscriptInto(event.agent);
-    if (event.agent === "orchestrator") renderDrawer();
-    if (r.page === "overview") refreshIf(["overview"]);
+    if (r.page === "agent" && r.id === event.agent) scheduleTranscript(event.agent);
+    if (event.agent === "orchestrator") renderDrawerSoon();
+    if (r.page === "overview") refreshSoon(["overview"]);
   }
 }
 
 function refreshIf(pages) {
   if (pages.includes(route().page)) render(true);
 }
+// The same, at most every half second: while agents work, Home would otherwise reload for every message.
+let refreshTimer = 0;
+function refreshSoon(pages) {
+  if (!pages.includes(route().page) || refreshTimer) return;
+  refreshTimer = setTimeout(() => { refreshTimer = 0; refreshIf(pages); }, 500);
+}
+let drawerFrame = 0;
+const renderDrawerSoon = () => { if (!drawerFrame) drawerFrame = requestAnimationFrame(() => { drawerFrame = 0; renderDrawer(); }); };
 
 // The first line of an agent's message, without Markdown marks, for a one-line preview.
 const plainLine = (text) => (text.split("\n").find((l) => l.trim()) || "").replace(/[*_`#>]+/g, "").trim();
@@ -1117,13 +1146,45 @@ function renderAgentChrome(name) {
   renderChatSide(name);
 }
 
+// Update a list in place: the items that are the same as last time keep their elements (and their diagrams,
+// pictures and open details); only what changed, usually the last few, is drawn again. A long chat stays fast.
+function patchItems(box, items) {
+  const before = box._items || [];
+  let same = 0;
+  while (same < before.length && same < items.length && before[same].html === items[same]) same++;
+  for (const old of before.slice(same)) old.nodes.forEach((n) => n.remove());
+  if (!box._items) box.replaceChildren();
+  const kept = before.slice(0, same);
+  const tpl = document.createElement("template");
+  for (const html of items.slice(same)) {
+    tpl.innerHTML = html;
+    const nodes = [...tpl.content.childNodes];
+    box.append(...nodes);
+    kept.push({ html, nodes });
+  }
+  box._items = kept;
+}
+
+// Events arrive in bursts (a tool and its result, many at once on a reconnect): draw the chat once per frame.
+const transcriptFrame = {}, liveFrame = {};
+// The reply being written arrives a few words at a time: draw it at most once per frame too.
+function renderLiveSoon(name) {
+  if (liveFrame[name]) return;
+  liveFrame[name] = requestAnimationFrame(() => { delete liveFrame[name]; const box = document.getElementById("transcript"); renderLive(name, box ? nearBottom(box) : false); });
+}
+function scheduleTranscript(name) {
+  if (transcriptFrame[name]) return;
+  transcriptFrame[name] = requestAnimationFrame(() => { delete transcriptFrame[name]; renderTranscriptInto(name); });
+}
+
 function renderTranscriptInto(name) {
   const box = document.getElementById("transcript");
   if (!box) return;
   const atBottom = nearBottom(box);
   const ag = state.agents[name] || {};
-  document.getElementById("tx-events").innerHTML = transcriptHTML(state.live[name] || [], { pending: ag.pending || [], agent: name, pinned: true })
-    || `<div class="msg system">${ag.status === "stopped" ? "This agent isn't running. Press Start, or just send a message and it will start." : "No messages yet."}</div>`;
+  const items = transcriptItems(state.live[name] || [], { pending: ag.pending || [], agent: name, pinned: true });
+  patchItems(document.getElementById("tx-events"), items.length ? items
+    : [`<div class="msg system">${ag.status === "stopped" ? "This agent isn't running. Press Start, or just send a message and it will start." : "No messages yet."}</div>`]);
   const pinned = document.getElementById("pinned-asks");
   if (pinned) {
     const reqs = (state.live[name] || []).filter((e) => e.kind === "permission" && (ag.pending || []).some((p) => p.id === e.id));
@@ -1219,7 +1280,7 @@ setInterval(async () => {
     const fresh = data.agents.find((a) => a.name === r.id);
     const known = state.agents[r.id];
     const sid = fresh?.session_id;
-    const count = sid ? (await api(`/api/sessions/${sid}`)).events.length : 0;
+    const count = sid ? (await api(`/api/sessions/${sid}?count=true`)).count : 0;   // not the whole conversation every 6 s
     if (JSON.stringify(fresh) !== JSON.stringify(known) || count !== (state.live[r.id] || []).length) resync();
   } catch { /* ignore */ }
 }, 6000);
@@ -1392,7 +1453,16 @@ function refreshReply(key) {
   if (q && pre) pre.textContent = questionsReply(q, state.questions[key]);
 }
 
-function transcriptHTML(events, { pending = [], agent = "", pinned = false } = {}) {
+function transcriptHTML(events, options = {}) {
+  return transcriptItems(events, options).join("");
+}
+
+// A message that never changes once it's there is turned into HTML once (Markdown, diagrams' source, its time).
+const messageHtml = new WeakMap();
+const once = (e, make) => { let h = messageHtml.get(e); if (h === undefined) { h = make(); messageHtml.set(e, h); } return h; };
+
+// One HTML string per thing in the conversation (a message, a run of tools, a day's divider), in order.
+function transcriptItems(events, { pending = [], agent = "", pinned = false } = {}) {
   const results = {}, decisions = {};
   for (const e of events) {
     if (e.kind === "tool_result") results[e.id] = e;
@@ -1407,7 +1477,21 @@ function transcriptHTML(events, { pending = [], agent = "", pinned = false } = {
     else if (e.kind === "tool") items.push({ kind: "tool-run", tools: [e] });
     else items.push(e);
   }
-  return items.map((e, i) => {
+  let day = "";
+  const out = [];
+  items.forEach((e, i) => {
+    const ts = e.kind === "tool-run" ? e.tools[0].ts : e.ts;
+    const d = ts ? when(ts).toDateString() : "";
+    if (d && d !== day) {
+      if (day || items.length > 1) out.push(`<div class="day-divider" role="separator"><span>${esc(dayLabel(ts))}</span></div>`);
+      day = d;
+    }
+    const html = itemHtml(e, i);
+    if (html) out.push(html);
+  });
+  return out;
+
+  function itemHtml(e, i) {
     if (e.kind === "text" && agent && QUESTIONS.test(e.text)) {
       (state.questionEvents ??= new Map()).set(`${agent}|${e.ts}`, e);
       const answered = items.slice(i + 1).some((x) => x.kind === "user");
@@ -1425,12 +1509,12 @@ function transcriptHTML(events, { pending = [], agent = "", pinned = false } = {
         <div class="run-items">${e.tools.map((t) => toolItem(t, results)).join("")}</div></details>`;
     }
     switch (e.kind) {
-      case "user": return `<div class="msg user">${userMessage(e.text)}</div>`;
-      case "text": return `<div class="msg agent prose">${md(e.text)}</div>`;
-      case "thinking": return `<details class="thinking"><summary>Thought process</summary><div class="thought">${esc(e.text)}</div></details>`;
-      case "system": return `<div class="msg system">${esc(e.text.replace(/\.$/, ""))}, ${ago(e.ts)}</div>`;
+      case "user": return once(e, () => `<div class="msg user">${userMessage(e.text)}${stamp(e.ts)}</div>`);
+      case "text": return once(e, () => `<div class="msg agent prose">${md(e.text)}${stamp(e.ts)}</div>`);
+      case "thinking": return once(e, () => `<details class="thinking"><summary>Thought process</summary><div class="thought">${esc(e.text)}</div></details>`);
+      case "system": return once(e, () => `<div class="msg system">${esc(e.text.replace(/\.$/, ""))} · ${stamp(e.ts)}</div>`);
       case "error": return `<div class="msg error">Something went wrong: ${esc(e.text)}</div>`;
-      case "result": return `<div class="msg result">Finished in ${(e.duration_ms / 1000).toFixed(1)} s${e.cost_usd ? `, about $${e.cost_usd.toFixed(3)}` : ""}${e.tokens_in ? `, ${(e.tokens_in + e.tokens_out).toLocaleString()} tokens` : ""}${e.is_error ? ", with an error" : ""}</div>`;
+      case "result": return `<div class="msg result">${stamp(e.ts)} · Finished in ${(e.duration_ms / 1000).toFixed(1)} s${e.cost_usd ? `, about $${e.cost_usd.toFixed(3)}` : ""}${e.tokens_in ? `, ${(e.tokens_in + e.tokens_out).toLocaleString()} tokens` : ""}${e.is_error ? ", with an error" : ""}</div>`;
       case "tool": {   // not reached (tools are folded into runs), kept for safety
         const res = results[e.id];
         const open = state.openTools.has(e.id) ? "open" : "";
@@ -1446,7 +1530,7 @@ function transcriptHTML(events, { pending = [], agent = "", pinned = false } = {
       }
       default: return "";
     }
-  }).join("");
+  }
 }
 
 // ---- history ------------------------------------------------------------------

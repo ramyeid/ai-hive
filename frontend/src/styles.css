@@ -1313,3 +1313,11 @@ html.embed .composer { position: static; padding-bottom: 12px; }
 .review-tools .btn { height: 30px; }
 .review-tools .btn[aria-pressed="true"]:not(.segmented .btn) { background: var(--brand-soft); border-color: var(--brand); }
 .review-tools .fold-all { min-width: 96px; justify-content: center; }
+
+/* a message's time, small and quiet like Claude Code's; the full date on hover. A divider where the day changes. */
+.msg-time { color: var(--muted); font: 400 0.7rem/1 var(--sans); font-variant-numeric: tabular-nums; opacity: 0.8; white-space: nowrap; }
+.msg.user .msg-time { display: block; margin-top: 6px; text-align: right; }
+.msg.agent > .msg-time { display: block; margin-top: 4px; }
+.msg.result .msg-time, .msg.system .msg-time { font-size: inherit; }
+.day-divider { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 0.72rem; font-weight: 600; letter-spacing: 0.02em; }
+.day-divider::before, .day-divider::after { content: ""; flex: 1; height: 1px; background: var(--rule); }
