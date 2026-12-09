@@ -2626,8 +2626,12 @@ function redrawDiffFile(f) {
 }
 
 function diffFile(f, drafts, shown, posted = new Map(), dev = "", layout = "unified", index = 0) {
-  const rows = [], cols = layout === "split" ? 4 : 3;
-  const gaps = reviewCtx && !f.binary ? diffGaps(f) : [];
+  // A new or deleted file has only one side: shown full width with one column of line numbers, in either layout
+  // (side by side would leave half the page empty), like GitHub.
+  const single = f.status === "added" || f.status === "deleted";
+  if (single) layout = "unified";
+  const rows = [], cols = single ? 2 : layout === "split" ? 4 : 3;
+  const gaps = reviewCtx && !f.binary && !single ? diffGaps(f) : [];
   const comments = (keys) => {
     for (const key of keys) {
       shown.add(key);
@@ -2639,7 +2643,7 @@ function diffFile(f, drafts, shown, posted = new Map(), dev = "", layout = "unif
   f.hunks.forEach((h, k) => {
     markHunk(h.lines);
     colourHunk(h, lang);
-    rows.push(...(gaps[k] ? gapRows(f, gaps[k], layout, cols) : [`<tr class="hunk"><td colspan="${cols}">${esc(h.header)}</td></tr>`]));
+    if (!single) rows.push(...(gaps[k] ? gapRows(f, gaps[k], layout, cols) : [`<tr class="hunk"><td colspan="${cols}">${esc(h.header)}</td></tr>`]));   // a whole new file needs no "@@ -0,0 +1,40 @@"
     if (layout === "split") {
       for (const p of pairUp(h.lines)) {
         if (p.ctx) {   // an unchanged line is commented on as the new code, like in the unified view
@@ -2657,11 +2661,11 @@ function diffFile(f, drafts, shown, posted = new Map(), dev = "", layout = "unif
     for (const l of h.lines) {
       const side = l.t === "-" ? "old" : "new", line = side === "old" ? l.o : l.n;
       const kind = l.t === "+" ? "add" : l.t === "-" ? "del" : "ctx";
-      rows.push(`<tr class="${kind}"><td class="ln">${l.o ?? ""}</td><td class="ln">${l.n ?? ""}</td>${codeCell(f, l, side, kind)}</tr>`);
+      rows.push(`<tr class="${kind}">${single ? `<td class="ln">${line ?? ""}</td>` : `<td class="ln">${l.o ?? ""}</td><td class="ln">${l.n ?? ""}</td>`}${codeCell(f, l, side, kind)}</tr>`);
       comments([lineKey(f.path, side, line)]);
     }
   });
-  if (f.hunks.length && gaps.length && f.status !== "added") rows.push(...gapRows(f, gaps[gaps.length - 1], layout, cols));
+  if (f.hunks.length && gaps.length && !single) rows.push(...gapRows(f, gaps[gaps.length - 1], layout, cols));
   const changed = f.additions + f.deletions;
   const label = { added: "new file", deleted: "deleted", renamed: `renamed from ${f.old_path}` }[f.status] || "";
   return `<details class="review-file ${f.viewed ? "is-viewed" : ""}" id="file-${index}" data-index="${index}" data-path="${esc(f.path)}" ${changed > 400 || f.viewed ? "" : "open"}>
@@ -2669,8 +2673,8 @@ function diffFile(f, drafts, shown, posted = new Map(), dev = "", layout = "unif
       ${f.changed_since_viewed ? `<span class="pill warn changed-since">Changed since you viewed it</span>` : ""}
       <span class="counts"><span class="plus">+${f.additions}</span> <span class="minus">−${f.deletions}</span></span>
       <button class="viewed-toggle" data-action="mark-viewed" aria-pressed="${!!f.viewed}" title="Mark as viewed: it folds away until the dev changes it"><span class="box" aria-hidden="true"></span>Viewed</button></summary>
-    ${f.binary ? `<p class="muted pad">Binary file, not shown.</p>` : rows.length ? `<div class="table-wrap" style="contain-intrinsic-size: auto ${rows.length * 24}px"><table class="code-diff ${layout}">
-      <colgroup>${layout === "split" ? `<col class="ln"><col class="half"><col class="ln"><col class="half">` : `<col class="ln"><col class="ln"><col>`}</colgroup>
+    ${f.binary ? `<p class="muted pad">Binary file, not shown.</p>` : rows.length ? `<div class="table-wrap" style="contain-intrinsic-size: auto ${rows.length * 24}px"><table class="code-diff ${layout}${single ? " single" : ""}">
+      <colgroup>${single ? `<col class="ln"><col>` : layout === "split" ? `<col class="ln"><col class="half"><col class="ln"><col class="half">` : `<col class="ln"><col class="ln"><col>`}</colgroup>
       <tbody>${rows.join("")}</tbody></table></div>` : `<p class="muted pad">No line changes.</p>`}
   </details>`;
 }
