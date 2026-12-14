@@ -184,7 +184,7 @@ the browser. Agents use them through the team's tools (`team/tools/figma.py`, `c
 | App | What you paste | What the agents do with it |
 |---|---|---|
 | Figma | A personal access token with *File content: read* | Read a frame's layers (layout, spacing, text, colours) from its link; show it next to their mockups. Read-only. |
-| ClickUp | A personal API token (`pk_…`) | Read a ticket with its attachments and comments; comment; change its status |
+| ClickUp | A personal API token (`pk_…`) | Read a ticket with its attachments and comments; comment; change its status. Find and read Docs (every page as Markdown); add or update a page when you ask |
 | Jira (Cloud) | Your site, email and an API token | The same for Jira issues |
 | Sentry | An auth token (`event:read`, `project:read`, `org:read`); the address if self-hosted | Read an issue: stack trace, breadcrumbs, release. Read-only. |
 

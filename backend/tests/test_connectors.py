@@ -260,6 +260,65 @@ class ToolsTest(Isolated):
         self.assertEqual(sentry.parse("https://acme.sentry.io/issues/4512/?project=2"), ("acme", "4512"))
         self.assertEqual(sentry.parse("https://sentry.example.com/organizations/acme/issues/77/"), ("acme", "77"))
 
+    def test_doc_links_and_ids(self):
+        self.assertEqual(clickup.parse_doc("https://app.clickup.com/9012/v/dc/8cmy2-142/8cmy2-302"), ("9012", "8cmy2-142", "8cmy2-302"))
+        self.assertEqual(clickup.parse_doc("https://app.clickup.com/9012/v/dc/8cmy2-142"), ("9012", "8cmy2-142", ""))
+        self.assertEqual(clickup.parse_doc("https://doc.clickup.com/9012/d/h/8cmy2-142/abc123/8cmy2-302"), ("9012", "8cmy2-142", "8cmy2-302"))
+        self.assertEqual(clickup.parse_doc("8cmy2-142", "77"), ("77", "8cmy2-142", ""))
+        self.assertEqual(clickup.page_id("https://app.clickup.com/9012/v/dc/8cmy2-142/8cmy2-302"), "8cmy2-302")
+        with self.assertRaises(connlib.ConnectorError) as e:
+            clickup.parse("https://app.clickup.com/9012/v/dc/8cmy2-142")
+        self.assertIn("clickup.py doc", str(e.exception))
+
+    def test_a_clickup_doc_is_read_page_by_page_and_written(self):
+        connlib.SETTINGS.write_text(json.dumps({"connectors": {"clickup": {"token": "pk"}}}))
+        calls = []
+
+        def fake(method, url, headers=None, body=None, raw=False, what=""):
+            calls.append((method, url, body))
+            if "/team" in url:
+                return {"teams": [{"id": 9012, "name": "Acme"}]}
+            if url.endswith("/docs/8cmy2-142"):
+                return {"id": "8cmy2-142", "name": "Checkout PRD"}
+            if "/pages?" in url:
+                return [{"id": "8cmy2-1", "name": "Goals", "content": "Pay in **one** click.",
+                         "pages": [{"id": "8cmy2-2", "name": "Edge cases", "content": "- expired card"}]}]
+            if "/docs?" in url:
+                return {"docs": [{"id": "8cmy2-142", "name": "Checkout PRD", "date_updated": "1765700000000"},
+                                 {"id": "8cmy2-9", "name": "Onboarding notes"}], "next_cursor": None}
+            return {"id": "8cmy2-3"}
+        spec = self.tmp / "spec.md"
+        spec.write_text("# Plan\nShip it.")
+        with mock.patch.object(clickup, "request", fake), redirect_stdout(io.StringIO()) as out:
+            clickup.cmd_doc(["https://app.clickup.com/9012/v/dc/8cmy2-142"])
+            clickup.cmd_docs(["checkout"])
+            clickup.cmd_write(["8cmy2-142", "Tech plan", str(spec), "--parent", "8cmy2-1"])
+            clickup.cmd_write(["8cmy2-142", "--page", "8cmy2-2", str(spec), "--append"])
+        text = out.getvalue()
+        self.assertIn("# Checkout PRD", text)
+        self.assertIn("## Goals  [page 8cmy2-1]\n\nPay in **one** click.", text)
+        self.assertIn("### Edge cases", text)                       # a sub-page, one level down
+        self.assertIn("Checkout PRD  https://app.clickup.com/9012/v/dc/8cmy2-142", text)
+        self.assertNotIn("Onboarding", text)
+        self.assertIn("Page added: https://app.clickup.com/9012/v/dc/8cmy2-142/8cmy2-3", text)
+        posted = [c for c in calls if c[0] == "POST"][0]
+        self.assertEqual(posted[2], {"name": "Tech plan", "content": "# Plan\nShip it.", "content_format": "text/md", "parent_page_id": "8cmy2-1"})
+        put = [c for c in calls if c[0] == "PUT"][0]
+        self.assertTrue(put[1].endswith("/workspaces/9012/docs/8cmy2-142/pages/8cmy2-2"))
+        self.assertEqual(put[2]["content_edit_mode"], "append")
+        self.assertTrue(all("/api/v3/" in u for _, u, _ in calls if "/docs" in u))
+
+    def test_a_ticket_shows_the_docs_it_links_to(self):
+        connlib.SETTINGS.write_text(json.dumps({"connectors": {"clickup": {"token": "pk"}}}))
+
+        def fake(method, url, headers=None, body=None, raw=False, what=""):
+            if "/comment" in url:
+                return {"comments": []}
+            return {"id": "86c2", "name": "Checkout", "markdown_description": "Spec: https://app.clickup.com/9012/v/dc/8cmy2-142/8cmy2-1"}
+        with mock.patch.object(clickup, "request", fake), redirect_stdout(io.StringIO()) as out:
+            clickup.cmd_task(["86c2"])
+        self.assertIn("## Linked ClickUp Docs", out.getvalue())
+
     def test_which_app_a_ticket_belongs_to(self):
         self.assertEqual(tickets.which("https://app.clickup.com/t/86c2"), "clickup")
         self.assertEqual(tickets.which("https://acme.atlassian.net/browse/PAY-1"), "jira")

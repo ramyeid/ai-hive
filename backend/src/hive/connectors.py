@@ -53,7 +53,13 @@ CATALOG: dict[str, dict] = {
             "**ClickUp**, for ClickUp ticket links and IDs:\n"
             "- `python3 {tools}/clickup.py task <ticket>`: the ticket with its description, checklists, subtasks, "
             "attachments and comments. `clickup.py attachments <ticket>` downloads the attachments (read them with files.py).\n"
-            "- `python3 {tools}/clickup.py comment <ticket> \"<text>\"` and `clickup.py status <ticket> [\"<status>\"]`."),
+            "- `python3 {tools}/clickup.py comment <ticket> \"<text>\"` and `clickup.py status <ticket> [\"<status>\"]`.\n"
+            "- ClickUp Docs (specs, PRDs, notes; links like app.clickup.com/<id>/v/dc/…): `python3 {tools}/clickup.py doc <doc>` "
+            "reads every page as Markdown (`--list` for the page names, `clickup.py page <doc> <page>` for one), and "
+            "`clickup.py docs \"<words>\"` finds Docs by name. Read the Docs a ticket links to.\n"
+            "- `python3 {tools}/clickup.py write <doc> \"<title>\" <file.md>` adds a page; `write <doc> --page <page> "
+            "<file.md> [--append]` replaces or extends one; `new-doc \"<name>\" <file.md>` makes a Doc. Write to a Doc "
+            "only when the lead asks."),
     },
     "jira": {
         "name": "Jira",

@@ -1741,11 +1741,12 @@ const CONNECTOR_INFO = {
       <li>Paste it below. The token can read every file its account can open, so use an account that sees the team's designs.</li>`,
     can: ["Read a frame's layers from its link: layout, sizes, spacing, text, colours", "Show the frame as a picture in a chat or spec, next to a screenshot of today's screen",
       "Reviewer: a screen that doesn't match the linked design is a finding", "Read-only: Hive never changes your Figma files"] },
-  clickup: { icon: "C", bg: "#7b68ee", text: "Start a task from a ClickUp ticket. Hive comments back and moves the ticket as the task moves.",
+  clickup: { icon: "C", bg: "#7b68ee", text: "Start a task from a ClickUp ticket, and let the team read your ClickUp Docs. Hive comments back and moves the ticket as the task moves.",
     steps: `<li>In ClickUp: your avatar → <b>Settings</b> → <b>Apps</b> → <b>API Token</b> → <b>Generate</b>, and copy it (<code>pk_…</code>).</li>
       <li>Paste it below. Comments Hive posts will be from this account.</li>`,
     can: ["Read a ticket from its link: description, checklists, subtasks, attachments, comments", "The Tech Lead writes the spec from it and links the task to it",
-      "Hive comments on the ticket as the task moves, and moves it if you set that up above", "Agents can comment and change its status when you ask them to"] },
+      "Hive comments on the ticket as the task moves, and moves it if you set that up above", "Agents can comment and change its status when you ask them to",
+      "Read a ClickUp Doc from its link (every page, as Markdown), and find Docs by name", "Add or update a Doc's pages when you ask them to"] },
   jira: { icon: "J", bg: "#0c66e4", text: "The same for Jira issues: read the issue, comment back, move its status as the task moves.",
     steps: `<li>Go to <a href="https://id.atlassian.com/manage-profile/security/api-tokens" target="_blank" rel="noopener">id.atlassian.com → Security → API tokens</a> → <b>Create API token</b>, and copy it.</li>
       <li>Enter your Jira site (<code>yourcompany.atlassian.net</code>), the email of that Atlassian account and the token. Comments Hive posts will be from this account. (Jira Cloud.)</li>`,
