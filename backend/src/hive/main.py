@@ -17,8 +17,9 @@ from pathlib import Path
 from contextlib import asynccontextmanager
 
 from fastapi import Body, FastAPI, Form, HTTPException, Request, WebSocket
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 
 from . import access, backup, board, chats, connectors, costs, editor, ops, store, team, terminal, uploads, visuals
@@ -185,6 +186,19 @@ def public_settings() -> dict:
     return settings
 
 
+class Compress:
+    """Gzip for the console's pages and answers (JSON shrinks about 10×: a long chat goes from 1.3 MB to ~100 KB over
+    the network). Not for the live events (Starlette leaves text/event-stream alone) nor VS Code's own traffic."""
+
+    def __init__(self, app):
+        self.app, self.gzip = app, GZipMiddleware(app, minimum_size=1024, compresslevel=6)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and not scope["path"].startswith("/editor/"):
+            return await self.gzip(scope, receive, send)
+        return await self.app(scope, receive, send)
+
+
 class FreshStaticFiles(StaticFiles):
     """The console's own files, which a browser must check again each time (a cheap 304 when unchanged): after an
     update, the page runs the new code at once instead of a copy the browser kept."""
@@ -217,6 +231,7 @@ def create_app(manager: AgentManager | None = None, slack_bridge: SlackBridge | 
 
     app = FastAPI(title="Agent Team Console", lifespan=lifespan)
     app.state.manager = manager
+    app.add_middleware(Compress)
 
     @app.middleware("http")
     async def timing(request: Request, call_next):
@@ -551,13 +566,18 @@ def create_app(manager: AgentManager | None = None, slack_bridge: SlackBridge | 
         return store.list_sessions(agent)
 
     @app.get("/api/sessions/{session_id}")
-    async def session(session_id: str, count: bool = False):
-        """The conversation; with count=true only how many events it has (the chat's check that it missed nothing)."""
+    def session(session_id: str, count: bool = False, tail: int = 0):
+        """The conversation; with count=true only how many events it has (the chat's check that it missed nothing);
+        with tail=N only its last N events (a long chat opens on its latest messages: `offset` says how many came
+        before, `count` how many there are in all)."""
         meta = store.get_session(session_id)
         if not meta:
             raise HTTPException(404, "Session not found.")
         events = store.read_events(session_id)
-        return {"id": session_id, "count": len(events)} if count else {"id": session_id, **meta, "events": events}
+        if count:
+            return {"id": session_id, "count": len(events)}
+        offset = max(0, len(events) - tail) if tail > 0 else 0
+        return {"id": session_id, **meta, "count": len(events), "offset": offset, "events": events[offset:]}
 
     # ---- board -------------------------------------------------------------------------
 
@@ -584,9 +604,15 @@ def create_app(manager: AgentManager | None = None, slack_bridge: SlackBridge | 
     def cost_summary():
         return costs.summary()
 
+    finance_json: list = [None, b""]   # the ledger as JSON, made again only when the ledger changes
+
     @app.get("/api/finance")
     def finance():
-        return costs.ledger()
+        # A big list (a line per turn): sent as ready JSON, as FastAPI's own encoder takes ~5× longer on it.
+        ledger = costs.ledger()
+        if finance_json[0] is not ledger:
+            finance_json[:] = [ledger, json.dumps(ledger, separators=(",", ":")).encode()]
+        return Response(finance_json[1], media_type="application/json")
 
     @app.put("/api/prices")
     def price(body: PriceBody):

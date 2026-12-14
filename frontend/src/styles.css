@@ -1321,3 +1321,4 @@ html.embed .composer { position: static; padding-bottom: 12px; }
 .msg.result .msg-time, .msg.system .msg-time { font-size: inherit; }
 .day-divider { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 0.72rem; font-weight: 600; letter-spacing: 0.02em; }
 .day-divider::before, .day-divider::after { content: ""; flex: 1; height: 1px; background: var(--rule); }
+.show-earlier { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 4px 0 8px; font-size: 0.8rem; }

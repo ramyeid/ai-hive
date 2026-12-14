@@ -70,7 +70,8 @@ const state = {
   handedFromChat: {}, // "techlead:TASK" / "reviewer:TASK" -> the dev you handed it to from that chat (its banner says so)
   settings: null,
   kit: "",
-  live: {},           // name -> events of the current session
+  live: {},           // name -> events of the current session (its latest ones: see loadLive)
+  liveFrom: {},       // name -> how many events of it came before those
   drafts: {},         // name -> unsent composer text
   land: {},           // task -> the landing page's plan and the lead's choices (kept across refreshes)
   openTools: new Set(),
@@ -218,7 +219,29 @@ new MutationObserver(() => {
   document.querySelectorAll(".mock:not([data-fit])").forEach((box) => { box.dataset.fit = "1"; fitMock(box); });
 }).observe(document.documentElement, { childList: true, subtree: true });
 
-async function api(path, { method = "GET", body } = {}, retried = false) {
+// GETs are shared: a page and the badges asking for the same thing at once make one request, and an answer stays
+// good for a moment (FRESH_MS), so data fetched when you hover a link is there when you click it. Anything you
+// change, and any news from the server (a task moved, an agent changed), clears it. Each caller gets its own copy.
+const getCache = new Map(), FRESH_MS = 2500;
+const forgetFetched = () => getCache.clear();
+let recordingGets = null;   // the GETs a page makes while it renders, to fetch them early next time (prefetch)
+const NO_CACHE = /^\/api\/(sessions\/|events|finance)/;   // chats (they grow by the second) and the ledger: never kept
+function api(path, options = {}, retried = false) {
+  const method = options.method || "GET";
+  if (method !== "GET") { forgetFetched(); return fetchApi(path, options, retried); }
+  recordingGets?.add(path);
+  if (NO_CACHE.test(path)) return fetchApi(path, options, retried);
+  let hit = getCache.get(path);
+  if (!hit || (hit.done && Date.now() - hit.done > FRESH_MS)) {
+    hit = { done: 0 };
+    hit.p = fetchApi(path, options, retried).then((data) => { hit.done = Date.now(); return data; },
+      (err) => { if (getCache.get(path) === hit) getCache.delete(path); throw err; });
+    getCache.set(path, hit);
+  }
+  return hit.p.then((data) => structuredClone(data));
+}
+
+async function fetchApi(path, { method = "GET", body } = {}, retried = false) {
   const res = await fetch(path, {
     method,
     headers: { "x-token": TOKEN, ...(body ? { "content-type": "application/json" } : {}) },
@@ -226,7 +249,7 @@ async function api(path, { method = "GET", body } = {}, retried = false) {
   });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && data.detail === "Reload the page." && !retried && await refreshToken()) {
-    return api(path, { method, body }, true);   // Hive restarted since this page loaded: same request, new key
+    return fetchApi(path, { method, body }, true);   // Hive restarted since this page loaded: same request, new key
   }
   if (!res.ok) throw Object.assign(new Error(typeof data.detail === "string" ? data.detail : `Request failed (${res.status}).`), { data });
   return data;
@@ -343,9 +366,15 @@ async function loadState() {
   renderRail();
 }
 
-async function loadLive(name) {
+// A chat opens on its latest messages (CHAT_TAIL); "Show earlier" loads more. state.liveFrom: how many came before.
+const CHAT_TAIL = 300;
+async function loadLive(name, more = 0) {
   const sid = state.agents[name]?.session_id;
-  state.live[name] = sid ? (await api(`/api/sessions/${sid}`)).events : [];
+  if (!sid) { state.live[name] = []; state.liveFrom[name] = 0; return; }
+  const want = Math.max(CHAT_TAIL, (state.live[name]?.length || 0) + more);
+  const s = await api(`/api/sessions/${sid}?tail=${want}`);
+  state.live[name] = s.events;
+  state.liveFrom[name] = s.offset || 0;
 }
 
 function connect() {
@@ -363,6 +392,7 @@ function connect() {
 
 let boardTimer;
 function onEvent(event) {
+  if (["agent", "team", "board", "result"].includes(event.kind)) forgetFetched();   // what was fetched may be out of date
   if (event.kind === "agent") {
     const before = state.agents[event.agent.name]?.session_id;
     const wasBusy = ["working", "waiting"].includes(state.agents[event.agent.name]?.status);
@@ -370,7 +400,7 @@ function onEvent(event) {
     if (event.agent.status === "working" && !wasBusy) state.since[event.agent.name] = Date.now();
     if (!["working", "waiting"].includes(event.agent.status)) state.stream[event.agent.name] = emptyStream();
     if (before !== event.agent.session_id) {
-      state.live[event.agent.name] = [];
+      state.live[event.agent.name] = []; state.liveFrom[event.agent.name] = 0;
       if (event.agent.session_id && route().page === "agent" && route().id === event.agent.name) resync();
     }
     renderRail();
@@ -459,8 +489,8 @@ const refreshBadge = refreshCounts;
 
 // ---- routing ------------------------------------------------------------------
 
-function route() {
-  const [, page = "", id = "", sub = "", name = ""] = location.hash.replace(/^#/, "").split("?")[0].split("/");
+function route(hash = location.hash) {
+  const [, page = "", id = "", sub = "", name = ""] = hash.replace(/^#/, "").split("?")[0].split("/");
   if (page === "tasks" && id && sub === "review") return { page: "review", id: decodeURIComponent(id), sub };
   if (page === "tasks" && id && ["pr", "land"].includes(sub)) return { page: "land", id: decodeURIComponent(id), sub };
   if (page === "tasks" && sub === "chats" && name) return { page: "task-chat", id: decodeURIComponent(id), sub, name: decodeURIComponent(name) };
@@ -475,7 +505,9 @@ async function render(quiet = false) {
   const seq = ++renderSeq;
   const pages = { overview: Overview, office: OfficePage, finance: Finance, tasks: Tasks, task: TaskDetail, agent: AgentChat, history: History, session: SessionView, settings: Settings, terminal: TerminalPage, "task-chat": TaskChat, improvements: Improvements, team: TeamHistory, "team-change": TeamChange, "team-files": TeamFiles, knowledge: KnowledgeList, "knowledge-file": KnowledgeView, review: CodeReview, reviews: Reviews, land: Land };
   try {
-    const html = await pages[r.page](r, quiet);
+    const asked = recordingGets = new Set();
+    const html = await Promise.resolve().then(() => pages[r.page](r, quiet)).finally(() => { if (recordingGets === asked) recordingGets = null; });
+    learnGets(r, asked);
     if (seq !== renderSeq || html === null) return;
     const scrollY = window.scrollY;
     parkTerminal();   // keep the shell alive while other pages are shown
@@ -494,6 +526,29 @@ async function render(quiet = false) {
   if (!pill.hidden) pill.querySelector(".avatar").outerHTML = avatar("orchestrator");
   closeRail();
 }
+
+// Fetch a page's data as soon as you point at a link to it: by the time you click, it's usually here.
+// Which GETs a page makes is learnt from the last time a page of that kind was drawn (its ID swapped in).
+const pageGets = new Map(), NO_PREFETCH = /^\/api\/(sessions\/|events|finance|activity)/;
+const pageKind = (r) => `${r.page}|${r.sub || ""}`;
+function learnGets(r, asked) {
+  const id = r.id ? encodeURIComponent(r.id) : "";
+  pageGets.set(pageKind(r), [...asked].filter((p) => !NO_PREFETCH.test(p)).map((p) => (id ? p.split(id).join("\u0000") : p)));
+}
+let prefetchTimer = 0;
+document.addEventListener("pointerover", (e) => {
+  const el = e.target.closest?.('a[href^="#/"], [data-href^="#/"]');
+  if (!el) return;
+  clearTimeout(prefetchTimer);
+  prefetchTimer = setTimeout(() => {   // a pointer only passing over doesn't fetch anything
+    const r = route(el.getAttribute("href") || el.dataset.href);
+    const id = r.id ? encodeURIComponent(r.id) : "";
+    for (const p of pageGets.get(pageKind(r)) || []) {
+      if (p.includes("\u0000") && !id) continue;
+      api(p.split("\u0000").join(id)).catch(() => {});
+    }
+  }, 80);
+});
 
 // Where you are, at the top of every page.
 function renderCrumb(r) {
@@ -1183,6 +1238,8 @@ function renderTranscriptInto(name) {
   const atBottom = nearBottom(box);
   const ag = state.agents[name] || {};
   const items = transcriptItems(state.live[name] || [], { pending: ag.pending || [], agent: name, pinned: true });
+  const earlier = state.liveFrom[name] || 0;
+  if (earlier) items.unshift(`<div class="show-earlier"><button class="btn small" data-action="chat-earlier" data-agent="${name}">Show earlier messages</button><span class="muted">${earlier.toLocaleString()} more</span></div>`);
   patchItems(document.getElementById("tx-events"), items.length ? items
     : [`<div class="msg system">${ag.status === "stopped" ? "This agent isn't running. Press Start, or just send a message and it will start." : "No messages yet."}</div>`]);
   const pinned = document.getElementById("pinned-asks");
@@ -1281,7 +1338,7 @@ setInterval(async () => {
     const known = state.agents[r.id];
     const sid = fresh?.session_id;
     const count = sid ? (await api(`/api/sessions/${sid}?count=true`)).count : 0;   // not the whole conversation every 6 s
-    if (JSON.stringify(fresh) !== JSON.stringify(known) || count !== (state.live[r.id] || []).length) resync();
+    if (JSON.stringify(fresh) !== JSON.stringify(known) || count !== (state.liveFrom[r.id] || 0) + (state.live[r.id] || []).length) resync();
   } catch { /* ignore */ }
 }, 6000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { resync(); reportWatching(); } });
@@ -1695,7 +1752,9 @@ async function History() {
 }
 
 async function SessionView(r) {
-  const s = await api(`/api/sessions/${encodeURIComponent(r.id)}`);
+  const all = new URLSearchParams(location.hash.split("?")[1] || "").get("all") === "1";
+  const s = await api(`/api/sessions/${encodeURIComponent(r.id)}${all ? "" : `?tail=${CHAT_TAIL}`}`);
+  const earlier = s.offset ? `<div class="show-earlier"><a class="btn small" href="#/history/${encodeURIComponent(s.id)}?all=1">Show the whole conversation</a><span class="muted">${s.offset.toLocaleString()} earlier messages</span></div>` : "";
   const current = state.agents[s.agent]?.session_id === s.id && state.agents[s.agent]?.status !== "stopped";
   return `<p><a href="#/history" class="muted">All conversations</a></p>
     <div class="page-head ${roleOf(s.agent)}"><div><h1>${esc(s.title || "Conversation")}</h1>
@@ -1703,7 +1762,7 @@ async function SessionView(r) {
       ${current ? `<a class="btn" href="#/agents/${s.agent}">Open live chat</a>`
                 : !state.agents[s.agent] ? `<span class="muted">${esc(nameOf(s.agent))} was removed from the team.</span>`
                 : `<button class="btn role ${roleOf(s.agent)}" data-action="resume" data-agent="${s.agent}" data-session="${s.id}">Continue this conversation</button>`}</div>
-    <div class="transcript ${roleOf(s.agent)}" style="overflow:visible">${transcriptHTML(s.events, { agent: s.agent })}</div>`;
+    <div class="transcript ${roleOf(s.agent)}" style="overflow:visible">${earlier}${transcriptHTML(s.events, { agent: s.agent })}</div>`;
 }
 
 // ---- settings -----------------------------------------------------------------
@@ -1712,10 +1771,9 @@ const SETTINGS_SECTIONS = [["team", "Team"], ["models", "Models & keys"], ["inte
   ["workspace", "Workspace"], ["backup", "Backup"], ["appearance", "Appearance"], ["about", "About"]];
 
 async function Settings(r) {
-  await loadState();
   if (r.id === "slack") { location.replace("#/settings/integrations/slack"); return null; }   // old link
   const section = SETTINGS_SECTIONS.some(([k]) => k === r.id) ? r.id : "team";
-  const [live, bk, conn] = await Promise.all([api("/api/slack").catch(() => ({})), api("/api/backup").catch(() => null), api("/api/connectors").catch(() => null)]);
+  const [, live, bk, conn] = await Promise.all([loadState(), api("/api/slack").catch(() => ({})), api("/api/backup").catch(() => null), api("/api/connectors").catch(() => null)]);
   state.backup = bk;
   if (conn) state.connectors = conn;
   if (r.sub !== "mcp") state.mcpDraft = null;
@@ -3853,6 +3911,14 @@ const actions = {
   start: (el) => act(() => api(`/api/agents/${el.dataset.agent}/start`, { method: "POST", body: {} }), `${nameOf(el.dataset.agent)} started.`),
   stop: (el) => act(() => api(`/api/agents/${el.dataset.agent}/stop`, { method: "POST" }), `${nameOf(el.dataset.agent)} stopped.`),
   interrupt: (el) => act(() => api(`/api/agents/${el.dataset.agent}/interrupt`, { method: "POST" })),
+  "chat-earlier": async (el) => {
+    const name = el.dataset.agent, box = document.getElementById("transcript");
+    el.disabled = true; el.textContent = "Loading…";
+    const fromBottom = box.scrollHeight - box.scrollTop;
+    try { await loadLive(name, 500); } catch (e) { toast(e.message, true); el.disabled = false; el.textContent = "Show earlier messages"; return; }
+    renderTranscriptInto(name);
+    box.scrollTop = box.scrollHeight - fromBottom;   // stay on the message you were reading
+  },
   new: (el) => act(() => api(`/api/agents/${el.dataset.agent}/new`, { method: "POST" }), "Started a fresh session."),
   async allow(el) {
     const card = el.closest(".ask");
